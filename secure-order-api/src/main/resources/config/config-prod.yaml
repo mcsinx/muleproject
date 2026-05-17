@@ -1,0 +1,29 @@
+http:
+  host: "0.0.0.0"
+  port: "8081"
+  readTimeoutMillis: "10000"
+
+erp:
+  protocol: "HTTPS"
+  host: "prod-erp.example.com"
+  port: "443"
+  basePath: "/api/v1"
+  timeoutMillis: "15000"
+  authHeader: "Bearer REPLACE_WITH_SECURE_PROPERTY"
+
+retry:
+  maxAttempts: "5"
+  baseDelayMillis: "1000"
+  maxDelayMillis: "30000"
+
+idempotency:
+  ttlSeconds: "86400"
+  expirationIntervalSeconds: "3600"
+
+dlq:
+  queueName: "order-intake-dlq"
+
+business:
+  highValueThreshold: "1000"
+  defaultCurrency: "USD"
+  defaultCountry: "US"

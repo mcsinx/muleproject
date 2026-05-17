@@ -1,0 +1,86 @@
+#%RAML 1.0
+title: Secure Order Intake API
+version: v1
+baseUri: /api
+mediaType: application/json
+
+traits:
+  correlated:
+    headers:
+      x-correlation-id?:
+        type: string
+        description: Optional caller-provided correlation ID.
+      x-idempotency-key:
+        type: string
+        required: true
+        minLength: 8
+        description: Required idempotency key. Same key and same order must not create duplicates.
+
+/orders:
+  post:
+    is: [correlated]
+    description: Accepts an order from an Experience API and submits it to the Process API.
+    body:
+      application/json:
+        type: object
+        properties:
+          orderId: string
+          sourceSystem?: string
+          customer:
+            type: object
+            properties:
+              id: string
+              email?: string
+              phone?: string
+              firstName?: string
+              lastName?: string
+          shipping?: object
+          items:
+            type: array
+            minItems: 1
+            items:
+              type: object
+              properties:
+                sku: string
+                quantity: number
+                unitPrice: number
+        example:
+          orderId: "WEB-1001"
+          sourceSystem: "SHOPIFY"
+          customer:
+            id: "CUST-100"
+            email: "customer@example.com"
+            phone: "+14155550100"
+            firstName: "Alex"
+            lastName: "Reyes"
+          shipping:
+            city: "Austin"
+            state: "TX"
+            country: "US"
+            method: "ground"
+          currency: "USD"
+          items:
+            - sku: "SKU-100"
+              quantity: 2
+              unitPrice: 49.95
+    responses:
+      201:
+        body:
+          application/json:
+            example: { "status": "ACCEPTED", "externalOrderId": "ERP-1001" }
+      202:
+        body:
+          application/json:
+            example: { "status": "QUEUED", "message": "Accepted for retry" }
+      400:
+        body:
+          application/json:
+            example: { "correlationId": "abc", "code": "BAD_REQUEST", "message": "Request validation failed" }
+      409:
+        body:
+          application/json:
+            example: { "correlationId": "abc", "code": "DUPLICATE_OR_IN_PROGRESS", "message": "Request is already being processed" }
+      500:
+        body:
+          application/json:
+            example: { "correlationId": "abc", "code": "INTERNAL_ERROR", "message": "Request could not be completed" }

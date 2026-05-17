@@ -1,0 +1,27 @@
+{
+  "orderId": "WEB-1001",
+  "sourceSystem": "SHOPIFY",
+  "customer": {
+    "id": "CUST-100",
+    "email": "alex.reyes@example.com",
+    "phone": "+14155550100",
+    "firstName": "Alex",
+    "lastName": "Reyes"
+  },
+  "shipping": {
+    "addressLine1": "1 Market Street",
+    "city": "Austin",
+    "state": "TX",
+    "postalCode": "73301",
+    "country": "US",
+    "method": "ground"
+  },
+  "currency": "USD",
+  "items": [
+    {
+      "sku": "SKU-100",
+      "quantity": 2,
+      "unitPrice": 49.95
+    }
+  ]
+}

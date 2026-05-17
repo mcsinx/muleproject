@@ -1,0 +1,30 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<mule xmlns="http://www.mulesoft.org/schema/mule/core"
+      xmlns:doc="http://www.mulesoft.org/schema/mule/documentation"
+      xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+      xsi:schemaLocation="
+        http://www.mulesoft.org/schema/mule/core http://www.mulesoft.org/schema/mule/core/current/mule.xsd">
+
+    <flow name="process-submit-order-flow">
+        <logger level="INFO" doc:name="Process Started" message="#[ 'Process API started | correlationId=' ++ vars.correlationId ++ ' | orderId=' ++ payload.orderId ++ ' | route=' ++ payload.flags.route ]" />
+
+        <choice doc:name="Route By Business Rules">
+            <when expression="#[payload.flags.requiresManualReview]">
+                <set-variable variableName="approvalStatus" value="MANUAL_REVIEW_REQUIRED" doc:name="Set Approval Status" />
+                <logger level="INFO" doc:name="High Value Review" message="#[ 'High value review required | correlationId=' ++ vars.correlationId ++ ' | orderId=' ++ payload.orderId ++ ' | amount=' ++ (payload.totalAmount as String) ]" />
+            </when>
+            <when expression="#[payload.flags.giftCardOnly]">
+                <set-variable variableName="approvalStatus" value="AUTO_APPROVED_DIGITAL" doc:name="Set Approval Status" />
+                <logger level="INFO" doc:name="Gift Card Route" message="#[ 'Gift card only order routed to digital fulfillment | correlationId=' ++ vars.correlationId ++ ' | orderId=' ++ payload.orderId ]" />
+            </when>
+            <otherwise>
+                <set-variable variableName="approvalStatus" value="AUTO_APPROVED" doc:name="Set Approval Status" />
+            </otherwise>
+        </choice>
+
+        <flow-ref name="system-submit-order-with-retry-flow" doc:name="System API Submit With Retry" />
+
+        <logger level="INFO" doc:name="Process Completed" message="#[ 'Process API completed | correlationId=' ++ vars.correlationId ++ ' | orderId=' ++ (payload.orderId default 'n/a') ++ ' | status=' ++ (payload.status default 'n/a') ]" />
+    </flow>
+
+</mule>

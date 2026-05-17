@@ -1,0 +1,27 @@
+{
+  "orderId": "WEB-2001",
+  "sourceSystem": "BIGCOMMERCE",
+  "customer": {
+    "id": "CUST-200",
+    "email": "maria.santos@example.com",
+    "phone": "+14155550200",
+    "firstName": "Maria",
+    "lastName": "Santos"
+  },
+  "shipping": {
+    "addressLine1": "20 First Avenue",
+    "city": "Seattle",
+    "state": "WA",
+    "postalCode": "98101",
+    "country": "US",
+    "method": "express"
+  },
+  "currency": "USD",
+  "items": [
+    {
+      "sku": "SKU-LAPTOP",
+      "quantity": 1,
+      "unitPrice": 1500
+    }
+  ]
+}

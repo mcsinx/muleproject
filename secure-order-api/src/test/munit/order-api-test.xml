@@ -1,0 +1,110 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<mule xmlns="http://www.mulesoft.org/schema/mule/core"
+      xmlns:doc="http://www.mulesoft.org/schema/mule/documentation"
+      xmlns:ee="http://www.mulesoft.org/schema/mule/ee/core"
+      xmlns:http="http://www.mulesoft.org/schema/mule/http"
+      xmlns:munit="http://www.mulesoft.org/schema/mule/munit"
+      xmlns:munit-tools="http://www.mulesoft.org/schema/mule/munit-tools"
+      xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+      xsi:schemaLocation="
+        http://www.mulesoft.org/schema/mule/core http://www.mulesoft.org/schema/mule/core/current/mule.xsd
+        http://www.mulesoft.org/schema/mule/ee/core http://www.mulesoft.org/schema/mule/ee/core/current/mule-ee.xsd
+        http://www.mulesoft.org/schema/mule/http http://www.mulesoft.org/schema/mule/http/current/mule-http.xsd
+        http://www.mulesoft.org/schema/mule/munit http://www.mulesoft.org/schema/mule/munit/current/mule-munit.xsd
+        http://www.mulesoft.org/schema/mule/munit-tools http://www.mulesoft.org/schema/mule/munit-tools/current/mule-munit-tools.xsd">
+
+    <munit:config name="order-api-test-suite" />
+
+    <munit:before-suite name="set-test-properties">
+        <munit:set-event doc:name="Set Empty Event" />
+    </munit:before-suite>
+
+    <munit:test name="experience-post-order-valid-request-test" description="Happy path with realistic order payload and mocked ERP response">
+        <munit:behavior>
+            <munit-tools:mock-when processor="http:request" doc:name="Mock ERP Success">
+                <munit-tools:then-return>
+                    <munit-tools:payload value='#[readUrl("classpath://test-data/erp-success.json", "application/json")]' mediaType="application/json" />
+                    <munit-tools:attributes value='#[{"statusCode": 201}]' />
+                </munit-tools:then-return>
+            </munit-tools:mock-when>
+        </munit:behavior>
+        <munit:execution>
+            <munit:set-event doc:name="Set Valid Request">
+                <munit:payload value='#[readUrl("classpath://test-data/order-valid.json", "application/json")]' mediaType="application/json" />
+                <munit:attributes value='#[{"headers": {"x-correlation-id": "test-corr-001", "x-idempotency-key": "idem-valid-001"}}]' />
+            </munit:set-event>
+            <flow-ref name="experience-post-order-flow" />
+        </munit:execution>
+        <munit:validation>
+            <munit-tools:assert-that expression="#[payload.status]" is='#[MunitTools::equalTo("ACCEPTED")]' />
+            <munit-tools:assert-that expression="#[payload.externalOrderId]" is='#[MunitTools::equalTo("ERP-1001")]' />
+            <munit-tools:assert-that expression="#[vars.httpStatus]" is='#[MunitTools::equalTo(201)]' />
+        </munit:validation>
+    </munit:test>
+
+    <munit:test name="experience-post-order-high-value-branch-test" description="Branching logic marks high value orders for manual review">
+        <munit:execution>
+            <munit:set-event doc:name="Set High Value Request">
+                <munit:payload value='#[readUrl("classpath://test-data/order-high-value.json", "application/json")]' mediaType="application/json" />
+                <munit:attributes value='#[{"headers": {"x-correlation-id": "test-corr-002", "x-idempotency-key": "idem-high-001"}}]' />
+            </munit:set-event>
+            <flow-ref name="validate-order-request-subflow" />
+            <flow-ref name="normalize-order-subflow" />
+        </munit:execution>
+        <munit:validation>
+            <munit-tools:assert-that expression="#[payload.flags.route]" is='#[MunitTools::equalTo("HIGH_VALUE_REVIEW")]' />
+            <munit-tools:assert-that expression="#[payload.flags.requiresManualReview]" is='#[MunitTools::equalTo(true)]' />
+            <munit-tools:assert-that expression="#[vars.logSafeOrder.customer.email contains '***@']" is='#[MunitTools::equalTo(true)]' />
+        </munit:validation>
+    </munit:test>
+
+    <munit:test name="experience-post-order-empty-items-validation-test" description="Edge case where items is an empty array">
+        <munit:execution>
+            <munit:set-event doc:name="Set Invalid Request">
+                <munit:payload value='#[readUrl("classpath://test-data/order-invalid-empty-items.json", "application/json")]' mediaType="application/json" />
+                <munit:attributes value='#[{"headers": {"x-correlation-id": "test-corr-003", "x-idempotency-key": "idem-invalid-001"}}]' />
+            </munit:set-event>
+            <flow-ref name="experience-post-order-flow" />
+        </munit:execution>
+        <munit:validation>
+            <munit-tools:assert-that expression="#[vars.httpStatus]" is='#[MunitTools::equalTo(400)]' />
+            <munit-tools:assert-that expression="#[payload.code]" is='#[MunitTools::equalTo("BAD_REQUEST")]' />
+        </munit:validation>
+    </munit:test>
+
+    <munit:test name="system-submit-order-retry-exhausted-dlq-test" description="Retryable ERP failure ends in DLQ response without exposing internals">
+        <munit:behavior>
+            <munit-tools:mock-when processor="http:request" doc:name="Mock ERP Connectivity Failure">
+                <munit-tools:then-return>
+                    <munit-tools:error typeId="HTTP:CONNECTIVITY" />
+                </munit-tools:then-return>
+            </munit-tools:mock-when>
+            <munit-tools:mock-when processor="scripting:execute" doc:name="Skip Sleep During Unit Test">
+                <munit-tools:then-return>
+                    <munit-tools:payload value="#[payload]" />
+                </munit-tools:then-return>
+            </munit-tools:mock-when>
+            <munit-tools:mock-when processor="vm:publish" doc:name="Mock DLQ Publish">
+                <munit-tools:then-return>
+                    <munit-tools:payload value="#[payload]" />
+                </munit-tools:then-return>
+            </munit-tools:mock-when>
+        </munit:behavior>
+        <munit:execution>
+            <munit:set-event doc:name="Set Normalized Order">
+                <munit:payload value='#[readUrl("classpath://test-data/order-valid.json", "application/json")]' mediaType="application/json" />
+                <munit:variables>
+                    <munit:variable key="correlationId" value="test-corr-004" />
+                    <munit:variable key="idempotencyKey" value="idem-retry-001" />
+                </munit:variables>
+            </munit:set-event>
+            <flow-ref name="normalize-order-subflow" />
+            <flow-ref name="system-submit-order-with-retry-flow" />
+        </munit:execution>
+        <munit:validation>
+            <munit-tools:assert-that expression="#[payload.status]" is='#[MunitTools::equalTo("QUEUED")]' />
+            <munit-tools:assert-that expression="#[payload.message]" is='#[MunitTools::equalTo("Order accepted for operational review")]' />
+        </munit:validation>
+    </munit:test>
+
+</mule>

@@ -1,0 +1,9 @@
+{
+  "orderId": "WEB-3001",
+  "sourceSystem": "SHOPIFY",
+  "customer": {
+    "id": "CUST-300",
+    "email": "invalid@example.com"
+  },
+  "items": []
+}

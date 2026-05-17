@@ -1,0 +1,35 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<mule xmlns="http://www.mulesoft.org/schema/mule/core"
+      xmlns:doc="http://www.mulesoft.org/schema/mule/documentation"
+      xmlns:http="http://www.mulesoft.org/schema/mule/http"
+      xmlns:os="http://www.mulesoft.org/schema/mule/os"
+      xmlns:vm="http://www.mulesoft.org/schema/mule/vm"
+      xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+      xsi:schemaLocation="
+        http://www.mulesoft.org/schema/mule/core http://www.mulesoft.org/schema/mule/core/current/mule.xsd
+        http://www.mulesoft.org/schema/mule/http http://www.mulesoft.org/schema/mule/http/current/mule-http.xsd
+        http://www.mulesoft.org/schema/mule/os http://www.mulesoft.org/schema/mule/os/current/mule-os.xsd
+        http://www.mulesoft.org/schema/mule/vm http://www.mulesoft.org/schema/mule/vm/current/mule-vm.xsd">
+
+    <configuration-properties file="config/config-${mule.env}.yaml" />
+
+    <http:listener-config name="HTTP_Listener_config" doc:name="HTTP Listener Config">
+        <http:listener-connection host="${http.host}" port="${http.port}" />
+    </http:listener-config>
+
+    <http:request-config name="ERP_HTTP_Request_configuration" doc:name="ERP System API HTTP Config" basePath="${erp.basePath}">
+        <http:request-connection protocol="${erp.protocol}" host="${erp.host}" port="${erp.port}" />
+    </http:request-config>
+
+    <os:object-store name="Idempotency_Object_Store"
+                     persistent="true"
+                     entryTtl="${idempotency.ttlSeconds}"
+                     expirationInterval="${idempotency.expirationIntervalSeconds}" />
+
+    <vm:config name="VM_Config" doc:name="VM DLQ Config">
+        <vm:queues>
+            <vm:queue queueName="${dlq.queueName}" />
+        </vm:queues>
+    </vm:config>
+
+</mule>

@@ -1,0 +1,6 @@
+{
+  "minMuleVersion": "4.6.0",
+  "secureProperties": [
+    "erp.authHeader"
+  ]
+}

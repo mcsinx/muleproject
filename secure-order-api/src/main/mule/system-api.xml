@@ -1,0 +1,123 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<mule xmlns="http://www.mulesoft.org/schema/mule/core"
+      xmlns:doc="http://www.mulesoft.org/schema/mule/documentation"
+      xmlns:ee="http://www.mulesoft.org/schema/mule/ee/core"
+      xmlns:http="http://www.mulesoft.org/schema/mule/http"
+      xmlns:scripting="http://www.mulesoft.org/schema/mule/scripting"
+      xmlns:vm="http://www.mulesoft.org/schema/mule/vm"
+      xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+      xsi:schemaLocation="
+        http://www.mulesoft.org/schema/mule/core http://www.mulesoft.org/schema/mule/core/current/mule.xsd
+        http://www.mulesoft.org/schema/mule/ee/core http://www.mulesoft.org/schema/mule/ee/core/current/mule-ee.xsd
+        http://www.mulesoft.org/schema/mule/http http://www.mulesoft.org/schema/mule/http/current/mule-http.xsd
+        http://www.mulesoft.org/schema/mule/scripting http://www.mulesoft.org/schema/mule/scripting/current/mule-scripting.xsd
+        http://www.mulesoft.org/schema/mule/vm http://www.mulesoft.org/schema/mule/vm/current/mule-vm.xsd">
+
+    <flow name="system-submit-order-with-retry-flow">
+        <set-variable variableName="retryAttempt" value="#[vars.retryAttempt default 1]" doc:name="Initialize Retry Attempt" />
+        <set-variable variableName="orderToSubmit" value="#[vars.orderToSubmit default payload]" doc:name="Preserve Original Order For Retry" />
+
+        <try doc:name="Submit With Retry Handling">
+            <set-payload value="#[vars.orderToSubmit]" doc:name="Restore Original Order Before Submit" />
+            <flow-ref name="system-submit-order-once-flow" doc:name="Submit Once" />
+
+            <error-handler>
+                <on-error-continue type="HTTP:CONNECTIVITY,HTTP:TIMEOUT,HTTP:INTERNAL_SERVER_ERROR,HTTP:SERVICE_UNAVAILABLE,HTTP:TOO_MANY_REQUESTS" enableNotifications="true" logException="false">
+                    <choice doc:name="Retry Or Dead Letter">
+                        <when expression="#[(vars.retryAttempt default 1) &lt; (p('retry.maxAttempts') as Number)]">
+                            <ee:transform doc:name="Calculate Exponential Backoff Delay">
+                                <ee:variables>
+                                    <ee:set-variable variableName="retryDelayMillis" resource="dw/calculate-retry-delay.dwl" />
+                                </ee:variables>
+                            </ee:transform>
+                            <logger level="INFO" doc:name="Retryable Error" message="#[ 'Retryable ERP error | correlationId=' ++ vars.correlationId ++ ' | orderId=' ++ (payload.orderId default payload.externalReference default 'n/a') ++ ' | attempt=' ++ ((vars.retryAttempt default 1) as String) ++ ' | delayMs=' ++ (vars.retryDelayMillis as String) ++ ' | errorType=' ++ (error.errorType.identifier default 'UNKNOWN') ]" />
+                            <scripting:execute engine="groovy" doc:name="Wait Before Retry">
+                                <scripting:code><![CDATA[
+Thread.sleep(((Number) vars.retryDelayMillis).longValue())
+return payload
+                                ]]></scripting:code>
+                            </scripting:execute>
+                            <set-variable variableName="retryAttempt" value="#[(vars.retryAttempt default 1) + 1]" doc:name="Increment Retry Attempt" />
+                            <set-payload value="#[vars.orderToSubmit]" doc:name="Restore Original Order Before Retry" />
+                            <flow-ref name="system-submit-order-with-retry-flow" doc:name="Retry Submit" />
+                        </when>
+                        <otherwise>
+                            <logger level="ERROR" doc:name="Retries Exhausted" message="#[ 'ERP retries exhausted | correlationId=' ++ vars.correlationId ++ ' | orderId=' ++ (payload.orderId default payload.externalReference default 'n/a') ++ ' | attempts=' ++ ((vars.retryAttempt default 1) as String) ++ ' | errorType=' ++ (error.errorType.identifier default 'UNKNOWN') ]" />
+                            <flow-ref name="send-to-dead-letter-subflow" doc:name="Send To DLQ" />
+                        </otherwise>
+                    </choice>
+                </on-error-continue>
+
+                <on-error-propagate type="HTTP:BAD_REQUEST,HTTP:UNAUTHORIZED,HTTP:FORBIDDEN,HTTP:NOT_FOUND" enableNotifications="true" logException="false">
+                    <logger level="ERROR" doc:name="Non Retryable ERP Error" message="#[ 'Non-retryable ERP error | correlationId=' ++ vars.correlationId ++ ' | orderId=' ++ (payload.orderId default payload.externalReference default 'n/a') ++ ' | errorType=' ++ (error.errorType.identifier default 'UNKNOWN') ]" />
+                </on-error-propagate>
+            </error-handler>
+        </try>
+    </flow>
+
+    <sub-flow name="system-submit-order-once-flow">
+        <ee:transform doc:name="Build ERP Request Without PII">
+            <ee:message>
+                <ee:set-payload resource="dw/erp-order-request.dwl" />
+            </ee:message>
+        </ee:transform>
+
+        <logger level="DEBUG" doc:name="ERP Request Safe Debug" message="#[ 'ERP request prepared | correlationId=' ++ vars.correlationId ++ ' | orderId=' ++ payload.externalReference ++ ' | route=' ++ payload.fulfillmentRoute ]" />
+
+        <http:request method="POST" path="/orders" config-ref="ERP_HTTP_Request_configuration" responseTimeout="${erp.timeoutMillis}" doc:name="POST ERP Order">
+            <http:headers><![CDATA[#[{
+                'Authorization': p('erp.authHeader'),
+                'x-correlation-id': vars.correlationId,
+                'Idempotency-Key': vars.idempotencyKey,
+                'content-type': 'application/json'
+            }]]]></http:headers>
+        </http:request>
+
+        <ee:transform doc:name="ERP Success Response">
+            <ee:message>
+                <ee:set-payload><![CDATA[%dw 2.0
+output application/json
+---
+{
+    status: "ACCEPTED",
+    orderId: vars.logSafeOrder.orderId,
+    externalOrderId: payload.externalOrderId default payload.id default null,
+    correlationId: vars.correlationId
+}]]></ee:set-payload>
+            </ee:message>
+        </ee:transform>
+    </sub-flow>
+
+    <sub-flow name="send-to-dead-letter-subflow">
+        <ee:transform doc:name="Build Dead Letter Message">
+            <ee:message>
+                <ee:set-payload><![CDATA[%dw 2.0
+output application/json
+---
+{
+    correlationId: vars.correlationId,
+    idempotencyKey: vars.idempotencyKey,
+    orderId: vars.logSafeOrder.orderId,
+    failedAt: now(),
+    retryAttempts: vars.retryAttempt default 1,
+    safePayload: vars.logSafeOrder,
+    failure: {
+        "type": error.errorType.identifier default "UNKNOWN",
+        category: "RETRY_EXHAUSTED",
+        publicMessage: "Order submission could not be completed after retries"
+    }
+}]]></ee:set-payload>
+            </ee:message>
+        </ee:transform>
+
+        <vm:publish config-ref="VM_Config" queueName="${dlq.queueName}" doc:name="Publish To Dead Letter Queue" />
+
+        <set-payload value="#[{
+            status: 'QUEUED',
+            orderId: vars.logSafeOrder.orderId,
+            correlationId: vars.correlationId,
+            message: 'Order accepted for operational review'
+        }]" doc:name="Return Safe Accepted Response" />
+    </sub-flow>
+
+</mule>

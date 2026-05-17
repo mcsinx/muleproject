@@ -1,0 +1,142 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<mule xmlns="http://www.mulesoft.org/schema/mule/core"
+      xmlns:doc="http://www.mulesoft.org/schema/mule/documentation"
+      xmlns:ee="http://www.mulesoft.org/schema/mule/ee/core"
+      xmlns:http="http://www.mulesoft.org/schema/mule/http"
+      xmlns:os="http://www.mulesoft.org/schema/mule/os"
+      xmlns:validation="http://www.mulesoft.org/schema/mule/validation"
+      xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+      xsi:schemaLocation="
+        http://www.mulesoft.org/schema/mule/core http://www.mulesoft.org/schema/mule/core/current/mule.xsd
+        http://www.mulesoft.org/schema/mule/ee/core http://www.mulesoft.org/schema/mule/ee/core/current/mule-ee.xsd
+        http://www.mulesoft.org/schema/mule/http http://www.mulesoft.org/schema/mule/http/current/mule-http.xsd
+        http://www.mulesoft.org/schema/mule/os http://www.mulesoft.org/schema/mule/os/current/mule-os.xsd
+        http://www.mulesoft.org/schema/mule/validation http://www.mulesoft.org/schema/mule/validation/current/mule-validation.xsd">
+
+    <flow name="experience-post-order-flow">
+        <http:listener config-ref="HTTP_Listener_config" path="/api/orders" allowedMethods="POST" doc:name="POST /api/orders">
+            <http:response statusCode="#[vars.httpStatus default 200]">
+                <http:headers><![CDATA[#[{
+                    'content-type': 'application/json',
+                    'x-correlation-id': vars.correlationId default ''
+                }]]]></http:headers>
+            </http:response>
+            <http:error-response statusCode="#[vars.httpStatus default 500]">
+                <http:body><![CDATA[#[payload]]]></http:body>
+                <http:headers><![CDATA[#[{
+                    'content-type': 'application/json',
+                    'x-correlation-id': vars.correlationId default ''
+                }]]]></http:headers>
+            </http:error-response>
+        </http:listener>
+
+        <set-variable variableName="correlationId" value="#[attributes.headers.'x-correlation-id' default uuid()]" doc:name="Set Correlation ID" />
+        <set-variable variableName="idempotencyKey" value="#[attributes.headers.'x-idempotency-key' default null]" doc:name="Set Idempotency Key" />
+
+        <logger level="INFO" doc:name="Request Started" message="#[ 'Order intake started | correlationId=' ++ vars.correlationId ]" />
+
+        <flow-ref name="validate-order-request-subflow" doc:name="Validate Request" />
+        <flow-ref name="normalize-order-subflow" doc:name="Normalize And Mask" />
+        <flow-ref name="idempotency-start-subflow" doc:name="Check Idempotency" />
+
+        <choice doc:name="Idempotent Replay Or Process">
+            <when expression="#[vars.idempotencyReplay default false]">
+                <logger level="INFO" doc:name="Replay Response" message="#[ 'Idempotent replay returned | correlationId=' ++ vars.correlationId ++ ' | idempotencyKey=' ++ vars.idempotencyKey ]" />
+            </when>
+            <otherwise>
+                <flow-ref name="process-submit-order-flow" doc:name="Process API" />
+                <set-variable variableName="httpStatus" value="#[if ((payload.status default '') == 'QUEUED') 202 else 201]" doc:name="Set Success Status" />
+                <os:store key="#[vars.idempotencyKey]" objectStore="Idempotency_Object_Store" failIfPresent="false" doc:name="Store Completed Idempotency Result">
+                    <os:value><![CDATA[#[{
+                        status: if ((payload.status default '') == 'QUEUED') 'QUEUED' else 'COMPLETED',
+                        response: payload,
+                        correlationId: vars.correlationId
+                    }]]]></os:value>
+                </os:store>
+                <logger level="INFO" doc:name="Request Completed" message="#[ 'Order intake completed | correlationId=' ++ vars.correlationId ++ ' | orderId=' ++ (payload.externalOrderId default payload.orderId default 'n/a') ]" />
+            </otherwise>
+        </choice>
+
+        <error-handler>
+            <on-error-continue type="VALIDATION:*" enableNotifications="true" logException="false">
+                <set-variable variableName="httpStatus" value="400" />
+                <logger level="INFO" doc:name="Validation Failed" message="#[ 'Order request validation failed | correlationId=' ++ (vars.correlationId default 'n/a') ++ ' | errorType=' ++ (error.errorType.identifier default 'VALIDATION') ]" />
+                <ee:transform doc:name="Safe Validation Error Response">
+                    <ee:message>
+                        <ee:set-payload resource="dw/error-response.dwl" />
+                    </ee:message>
+                </ee:transform>
+            </on-error-continue>
+            <on-error-continue type="APP:DUPLICATE_OR_IN_PROGRESS, OS:KEY_ALREADY_EXISTS" enableNotifications="true" logException="false">
+                <set-variable variableName="httpStatus" value="409" />
+                <logger level="INFO" doc:name="Duplicate Or In Progress" message="#[ 'Duplicate or in-progress idempotency key | correlationId=' ++ (vars.correlationId default 'n/a') ++ ' | idempotencyKey=' ++ (vars.idempotencyKey default 'n/a') ]" />
+                <ee:transform doc:name="Safe Duplicate Error Response">
+                    <ee:message>
+                        <ee:set-payload resource="dw/error-response.dwl" />
+                    </ee:message>
+                </ee:transform>
+            </on-error-continue>
+            <on-error-continue type="ANY" enableNotifications="true" logException="false">
+                <set-variable variableName="httpStatus" value="500" />
+                <logger level="ERROR" doc:name="Unhandled Error" message="#[ 'Order intake failed | correlationId=' ++ (vars.correlationId default 'n/a') ++ ' | errorType=' ++ (error.errorType.identifier default 'UNKNOWN') ]" />
+                <ee:transform doc:name="Safe Generic Error Response">
+                    <ee:message>
+                        <ee:set-payload resource="dw/error-response.dwl" />
+                    </ee:message>
+                </ee:transform>
+            </on-error-continue>
+        </error-handler>
+    </flow>
+
+    <sub-flow name="validate-order-request-subflow">
+        <validation:is-not-null value="#[vars.idempotencyKey]" message="Missing x-idempotency-key header" />
+        <validation:is-true expression="#[sizeOf(vars.idempotencyKey as String) &gt;= 8]" message="x-idempotency-key must have at least 8 characters" />
+        <validation:is-not-null value="#[payload]" message="Request body is required" />
+        <validation:is-true expression="#[payload is Object]" message="Request body must be a JSON object" />
+        <validation:is-not-null value="#[payload.orderId default payload.id]" message="orderId is required" />
+        <validation:is-not-null value="#[payload.customer.id default payload.customerId]" message="customer.id is required" />
+        <validation:is-true expression="#[((payload.items default []) is Array) and sizeOf(payload.items default []) &gt; 0]" message="At least one order item is required" />
+        <validation:is-true expression="#[((payload.items default []) every ((item) -&gt; ((item.sku default null) != null and ((item.quantity default 0) as Number) &gt; 0)))]" message="Each item must have sku and quantity greater than zero" />
+    </sub-flow>
+
+    <sub-flow name="normalize-order-subflow">
+        <ee:transform doc:name="Normalize Business Payload">
+            <ee:message>
+                <ee:set-payload resource="dw/order-normalizer.dwl" />
+            </ee:message>
+        </ee:transform>
+        <ee:transform doc:name="Create Log Safe Payload">
+            <ee:variables>
+                <ee:set-variable variableName="logSafeOrder" resource="dw/mask-pii.dwl" />
+            </ee:variables>
+        </ee:transform>
+        <logger level="DEBUG" doc:name="Normalized Payload Safe Debug" message="#[ 'Normalized order payload | correlationId=' ++ vars.correlationId ++ ' | safePayload=' ++ write(vars.logSafeOrder, 'application/json') ]" />
+    </sub-flow>
+
+    <sub-flow name="idempotency-start-subflow">
+        <os:retrieve key="#[vars.idempotencyKey]" objectStore="Idempotency_Object_Store" target="existingIdempotency" doc:name="Retrieve Existing Idempotency Record">
+            <os:default-value><![CDATA[#[null]]]></os:default-value>
+        </os:retrieve>
+        <choice doc:name="Evaluate Idempotency State">
+            <when expression="#[vars.existingIdempotency != null and (vars.existingIdempotency.status default '') == 'COMPLETED']">
+                <set-variable variableName="idempotencyReplay" value="true" />
+                <set-variable variableName="httpStatus" value="200" />
+                <set-payload value="#[vars.existingIdempotency.response]" />
+            </when>
+            <when expression="#[vars.existingIdempotency != null and ((vars.existingIdempotency.status default '') == 'IN_PROGRESS' or (vars.existingIdempotency.status default '') == 'QUEUED')]">
+                <raise-error type="APP:DUPLICATE_OR_IN_PROGRESS" description="Idempotency key is already being processed" />
+            </when>
+            <otherwise>
+                <set-variable variableName="idempotencyReplay" value="false" />
+                <os:store key="#[vars.idempotencyKey]" objectStore="Idempotency_Object_Store" failIfPresent="true" doc:name="Store In Progress Idempotency Record">
+                    <os:value><![CDATA[#[{
+                        status: 'IN_PROGRESS',
+                        orderId: payload.orderId,
+                        correlationId: vars.correlationId
+                    }]]]></os:value>
+                </os:store>
+            </otherwise>
+        </choice>
+    </sub-flow>
+
+</mule>
